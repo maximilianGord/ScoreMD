@@ -222,6 +222,12 @@ python train.py dataset=aldp \
 ```
 
 ## Chignolin
+Data: unbiased CLN025 runs (CHARMM22*, TIP3P, 340 K; 3 x 100 us, Zenodo 15583283) prepared with
+`python prepare_chignolin_arch.py --zip <reference_Chignolin.zip> --extract-dir <dir>`, which writes
+`storage/chignolin_arch/chignolin_arch_ca.h5` (500,001 C-alpha frames, 600 ps apart). 80% of the frames (400,001) are
+used for training. iid: as many samples as training frames. sim: 100 parallel simulations from random training
+conformations, 2 fs time step, 400,001 samples of 10 steps each (100 x 8 ns = 800 ns); `evaluation/evaluate_protein.py`
+downsamples the trajectories to the training-set size.
 ### Baseline Model
 ```bash
 python train.py dataset=chignolin \
@@ -231,8 +237,8 @@ python train.py dataset=chignolin \
   checkpoint_options.save_interval_steps=10 \
   +training_schedule/augment=random_rotations \
   evaluation.num_parallel_langevin_samples=100 \
-  evaluation.num_langevin_samples=1000000 \
-  evaluation.num_iid_samples=427794 \
+  evaluation.num_langevin_samples=400001 \
+  evaluation.num_iid_samples=400001 \
   evaluation.inference_bs=1024 \
   evaluation.fp_inference_bs=256 \
   training_schedule.losses.0.loss.beta=0 \
@@ -258,8 +264,8 @@ python train.py dataset=chignolin \
   checkpoint_options.save_interval_steps=10 \
   +training_schedule/augment=random_rotations \
   evaluation.num_parallel_langevin_samples=100 \
-  evaluation.num_langevin_samples=1000000 \
-  evaluation.num_iid_samples=427794 \
+  evaluation.num_langevin_samples=400001 \
+  evaluation.num_iid_samples=400001 \
   evaluation.inference_bs=1024 \
   evaluation.fp_inference_bs=256 \
   training_schedule.losses.2.time_weighting.midpoint=0.03 \
@@ -283,8 +289,8 @@ python train.py dataset=chignolin \
   checkpoint_options.save_interval_steps=10 \
   +training_schedule/augment=random_rotations \
   evaluation.num_parallel_langevin_samples=100 \
-  evaluation.num_langevin_samples=1000000 \
-  evaluation.num_iid_samples=427794 \
+  evaluation.num_langevin_samples=400001 \
+  evaluation.num_iid_samples=400001 \
   evaluation.inference_bs=1024 \
   evaluation.fp_inference_bs=256 \
   training_schedule.losses.0.loss.beta=0.002 \
@@ -310,8 +316,8 @@ python train.py dataset=chignolin \
   checkpoint_options.save_interval_steps=10 \
   +training_schedule/augment=random_rotations \
   evaluation.num_parallel_langevin_samples=100 \
-  evaluation.num_langevin_samples=1000000 \
-  evaluation.num_iid_samples=427794 \
+  evaluation.num_langevin_samples=400001 \
+  evaluation.num_iid_samples=400001 \
   evaluation.inference_bs=1024 \
   evaluation.fp_inference_bs=256 \
   training_schedule.losses.2.time_weighting.midpoint=0.03 \

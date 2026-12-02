@@ -242,7 +242,7 @@ class SingleProteinDataset(Dataset):
 
 if __name__ == "__main__":
     # dataset = SingleProteinDataset(
-    #     paths="./storage/deshaw/chignolin-0_ca.h5", tica_path="./storage/deshaw/chignolin_tica.pic", topology_path="./storage/deshaw/chignolin.pdb"
+    #     paths="./storage/chignolin_arch/chignolin_arch_ca.h5", tica_path="./storage/deshaw/chignolin_tica.pic", topology_path="./storage/deshaw/chignolin.pdb"
     # )
 
     # dataset = SingleProteinDataset(

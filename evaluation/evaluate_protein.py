@@ -104,7 +104,7 @@ max_free_energy = {
 
 if system == "chignolin":
     dataset = SingleProteinDataset(
-        paths="./storage/deshaw/chignolin-0_ca.h5",
+        paths="./storage/chignolin_arch/chignolin_arch_ca.h5",
         tica_path="./storage/deshaw/chignolin_tica.pic",
         topology_path="./storage/deshaw/chignolin.pdb",
     )

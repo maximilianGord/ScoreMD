@@ -74,21 +74,27 @@ def create_dataset_store(store):
     )
 
     def generate_protein_dataset(name, file_names, tica_file_name, topology_file_name):
+        # file names are relative to the persistent storage directory
         dataset_store(
             builds(
                 SingleProteinDataset,
-                paths=[f"{base_dir}/deshaw/{file_name}" for file_name in file_names],
-                tica_path=f"{base_dir}/deshaw/{tica_file_name}",
-                topology_path=f"{base_dir}/deshaw/{topology_file_name}",
+                paths=[f"{base_dir}/{file_name}" for file_name in file_names],
+                tica_path=f"{base_dir}/{tica_file_name}",
+                topology_path=f"{base_dir}/{topology_file_name}",
                 name=name,
                 populate_full_signature=True,
             ),
             name=name,
         )
 
-    generate_protein_dataset("chignolin", ["chignolin-0_ca.h5"], "chignolin_tica.pic", "chignolin.pdb")
-    generate_protein_dataset("trpcage", ["trpcage-0_ca.h5"], "trpcage_tica.pic", "trpcage.pdb")
-    generate_protein_dataset("bba", ["bba-0_ca.h5", "bba-1_ca.h5"], "bba_tica.pic", "bba.pdb")
+    # chignolin: unbiased CHARMM22*/TIP3P runs at 340 K (Zenodo 15583283, prepare_chignolin_arch.py), on the DESRES TICA axes
+    generate_protein_dataset(
+        "chignolin", ["chignolin_arch/chignolin_arch_ca.h5"], "deshaw/chignolin_tica.pic", "deshaw/chignolin.pdb"
+    )
+    generate_protein_dataset("trpcage", ["deshaw/trpcage-0_ca.h5"], "deshaw/trpcage_tica.pic", "deshaw/trpcage.pdb")
+    generate_protein_dataset(
+        "bba", ["deshaw/bba-0_ca.h5", "deshaw/bba-1_ca.h5"], "deshaw/bba_tica.pic", "deshaw/bba.pdb"
+    )
 
     return dataset_store
 

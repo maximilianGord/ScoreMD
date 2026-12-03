@@ -13,13 +13,18 @@ an unbiased sample of the C-alpha mean force (valid with the rigid X-H bonds).
 
 Runs (in this order): control (frame 0 of run1, whose original solvent is known, re-solvated --control-seeds times),
 convergence (--convergence-frames frames, forces at 0 and every 5 ps up to the largest --convergence-eq-ps), and
-the labels of --n-frames random frames of chignolin_arch_ca.h5 at --eq-ps.
+the labels of --n-frames random frames of chignolin_arch_ca.h5 at --eq-ps. With --frames (npy of h5 frame indices, e.g.
+train_frames_50k.npy = the training frames of dataset=chignolin with dataset.limit_samples=50000) only those frames are
+labelled and control/convergence are skipped. Labels are checkpointed to --out/checkpoint.npz every --checkpoint
+frames; a restarted run resumes from it.
 
 Outputs in --out: frames.npy (indices into chignolin_arch_ca.h5), xyz.npy (N, 166, 3) the protein frames (nm),
 forces.npy (N, 166, 3) and forces_sum.npy (N, 10, 3) in kJ/(mol nm), convergence.npz, control.npz, meta.json.
 GROMACS (gmx) must be on PATH or in ~/.pixi/bin.
 
 Usage: python label_chignolin_arch_forces.py [--n-frames 3000] [--eq-ps 20] [--workers 7] [--ntomp 8]
+       python label_chignolin_arch_forces.py --frames storage/chignolin_arch/train_frames_50k.npy --eq-ps 5 \
+           --out storage/chignolin_arch/forces_50k
 """
 
 import argparse
@@ -130,7 +135,7 @@ def write_gro(path, x):
 def gmx(args, cwd, stdin=None):
     r = subprocess.run([GMX, *args], cwd=cwd, input=stdin, capture_output=True, text=True)
     if r.returncode != 0:
-        raise RuntimeError(f"gmx {args[0]} failed:\n{r.stderr[-2000:]}")
+        raise RuntimeError(f"gmx {args[0]} failed (return code {r.returncode}):\n{r.stderr[-2000:]}")
 
 
 def protein_forces(trr, cwd, ntomp):
@@ -143,9 +148,20 @@ def protein_forces(trr, cwd, ntomp):
     return data[:, 1:].reshape(len(data), N_PROT, 3)
 
 
-def label(job):
+def label(job, attempts=3):
+    """label_once with up to `attempts` fresh solvent placements; returns forces None (and logs) if all fail."""
+    for a in range(attempts):
+        try:
+            return label_once(job, a)
+        except Exception as e:  # noqa: BLE001 - a GROMACS crash on one frame must not stop the run
+            log.warning(f"frame {job[0]} attempt {a + 1}/{attempts} failed: {str(e)[:300]}")
+    return job[0], None, 0, 0.0
+
+
+def label_once(job, attempt=0):
     """One frame: build, minimize and equilibrate the solvent, return protein forces at the requested times (ps)."""
     key, protein, seed, times_ps, ntomp, tmp = job
+    seed = seed + 1_000_003 * attempt
     rng = np.random.default_rng(seed)
     cwd = tempfile.mkdtemp(dir=tmp)
     t0 = time.time()
@@ -189,6 +205,8 @@ def main():
     parser.add_argument("--ntomp", type=int, default=8)
     parser.add_argument("--h5-stride", type=int, default=6, help="as in prepare_chignolin_arch.py")
     parser.add_argument("--out", default=os.path.join(ROOT, "forces_poc"))
+    parser.add_argument("--frames", default=None, help="npy of h5 frame indices to label (skips control/convergence)")
+    parser.add_argument("--checkpoint", type=int, default=500)
     parser.add_argument("--tmp", default=None, help="scratch directory for the per-frame GROMACS runs")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
@@ -206,6 +224,58 @@ def main():
             "method": "re-solvation of the protein frame, solvent minimized + NVT 340 K with frozen protein, one force "
                       "evaluation with setup/rebuilt.tpr (validated against the original tpr)"}
 
+    if args.frames is None:
+        frames = checks(args, full, h5_rows, residue, rng, pool, tmp, meta)
+    else:
+        frames = np.sort(np.load(args.frames))
+        meta["frames_file"] = args.frames
+
+    # labels (checkpointed)
+    ckpt = os.path.join(args.out, "checkpoint.npz")
+    forces, moved, secs, failed = {}, [], [], []
+    if os.path.exists(ckpt):
+        c = np.load(ckpt)
+        forces = dict(zip(c["frames"].tolist(), c["forces"]))
+        moved, secs = c["moved"].tolist(), c["secs"].tolist()
+        log.info(f"resuming: {len(forces)} frames from {ckpt}")
+    todo = [int(i) for i in frames if int(i) not in forces]  # frames that failed before are retried
+    jobs = [(i, np.asarray(full[h5_rows[i]], np.float64), 10_000 + i, [args.eq_ps], args.ntomp, tmp) for i in todo]
+    t0 = time.time()
+    for k, (key, f, n_moved, sec) in enumerate(pool.imap_unordered(label, jobs)):
+        if f is None:
+            failed.append(key)
+            log.warning(f"frame {key} failed {len(failed)} times in total so far; stored as NaN")
+            continue
+        forces[key] = f[0]
+        moved.append(n_moved)
+        secs.append(sec)
+        if (k + 1) % 100 == 0:
+            rate = (time.time() - t0) / (k + 1)
+            log.info(f"{len(forces)}/{len(frames)} frames, {rate:.2f} s per frame (wall), "
+                     f"eta {(len(jobs) - k - 1) * rate / 3600:.1f} h")
+        if (k + 1) % args.checkpoint == 0:
+            keys = list(forces)
+            np.savez(ckpt + ".part.npz", frames=np.array(keys), forces=np.stack([forces[i] for i in keys]),
+                     moved=np.array(moved), secs=np.array(secs))
+            os.replace(ckpt + ".part.npz", ckpt)
+    nan = np.full((N_PROT, 3), np.nan, np.float32)
+    f = np.stack([forces.get(int(i), nan) for i in frames])
+    np.save(os.path.join(args.out, "frames.npy"), frames)
+    np.save(os.path.join(args.out, "xyz.npy"), np.stack([np.asarray(full[h5_rows[i]], np.float32) for i in frames]))
+    np.save(os.path.join(args.out, "forces.npy"), f)
+    np.save(os.path.join(args.out, "forces_sum.npy"), residue_sum(f, residue).astype(np.float32))
+    meta["labels"] = {"frames": int(len(frames)), "failed_frames (NaN)": [int(i) for i in failed], "moved_molecules_mean": float(np.mean(moved)),
+                      "seconds_per_frame_worker": float(np.mean(secs)), "wall_seconds_last_session": float(time.time() - t0),
+                      "workers": args.workers, "ntomp": args.ntomp}
+    with open(os.path.join(args.out, "meta.json"), "w") as fh:
+        json.dump(meta, fh, indent=1)
+    log.info(f"done: {meta['labels']}")
+    pool.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def checks(args, full, h5_rows, residue, rng, pool, tmp, meta):
+    """Control and convergence runs; returns the --n-frames random frames to label."""
     # control: frame 0 of run1 is the protein of start_run1.gro, whose original solvent is known
     gold = protein_forces(os.path.abspath(os.path.join(SETUP, "start_run1.gro")), tempfile.mkdtemp(dir=tmp), args.ntomp)[0]
     jobs = [(s, np.asarray(full[0], np.float64), 1000 + s, [args.eq_ps], args.ntomp, tmp) for s in range(args.control_seeds)]
@@ -233,30 +303,8 @@ def main():
                            for k, t in enumerate(times)}
     log.info(f"convergence: {json.dumps(meta['convergence'])}")
 
-    # labels
     rest = np.setdiff1d(np.arange(len(h5_rows)), conv_idx)
-    frames = np.sort(rng.choice(rest, args.n_frames, replace=False))
-    jobs = [(int(i), np.asarray(full[h5_rows[i]], np.float64), 10_000 + int(i), [args.eq_ps], args.ntomp, tmp) for i in frames]
-    forces, moved, secs, t0 = {}, [], [], time.time()
-    for k, (key, f, n_moved, sec) in enumerate(pool.imap_unordered(label, jobs)):
-        forces[key] = f[0]
-        moved.append(n_moved)
-        secs.append(sec)
-        if (k + 1) % 100 == 0:
-            log.info(f"{k + 1}/{len(frames)} frames, {(time.time() - t0) / (k + 1):.2f} s per frame (wall)")
-    f = np.stack([forces[int(i)] for i in frames])
-    np.save(os.path.join(args.out, "frames.npy"), frames)
-    np.save(os.path.join(args.out, "xyz.npy"), np.stack([np.asarray(full[h5_rows[i]], np.float32) for i in frames]))
-    np.save(os.path.join(args.out, "forces.npy"), f)
-    np.save(os.path.join(args.out, "forces_sum.npy"), residue_sum(f, residue).astype(np.float32))
-    meta["labels"] = {"frames": int(len(frames)), "moved_molecules_mean": float(np.mean(moved)),
-                      "seconds_per_frame_worker": float(np.mean(secs)), "wall_seconds": float(time.time() - t0),
-                      "workers": args.workers, "ntomp": args.ntomp}
-    with open(os.path.join(args.out, "meta.json"), "w") as fh:
-        json.dump(meta, fh, indent=1)
-    log.info(f"done: {meta['labels']}")
-    pool.close()
-    shutil.rmtree(tmp, ignore_errors=True)
+    return np.sort(rng.choice(rest, args.n_frames, replace=False))
 
 
 if __name__ == "__main__":

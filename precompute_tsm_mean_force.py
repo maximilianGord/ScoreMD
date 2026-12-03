@@ -32,9 +32,11 @@ Train with it (only the force target of the TSM term changes; DSM is unchanged):
         training_schedule.losses.0.loss.tsm_type=noise_cutoff training_schedule.losses.0.loss.tsm_sigma_max=0.1 \
         training_schedule.losses.0.loss.tsm_mean_force_bank=<path to .npz>
 
-Usage:
-    python precompute_tsm_mean_force.py --like-run <run dir with the same dataset config> [--draws 4] [--steps 200]
-        [--sigma-max 0.1] [--workers 16] [--frames N (test on the first N frames)]
+The dataset is given by the same Hydra overrides as for train.py (built from the dataset store in stores.py), e.g.
+    python precompute_tsm_mean_force.py dataset=aldp dataset.limit_samples=50_000 dataset.validation=False \
+        dataset.coarse_graining_level=none [--draws 4] [--steps 200] [--sigma-max 0.1] [--workers 16]
+        [--enhanced <metad npz>] [--frames N (test on the first N frames)]
+or taken from an existing run with --like-run <run dir> (its .hydra/config.yaml) instead of the overrides.
 """
 
 import argparse
@@ -58,7 +60,6 @@ from omegaconf import OmegaConf
 from scoremd.diffusion.classic.sde import VP
 
 KJ, NM = unit.kilojoule_per_mole, unit.nanometer
-DEFAULT_RUN = "/ds/students/go57nuk_maximilian_gordin/out/aldp/2026-10-11/21-35-44"  # DSM + TSM, sigma <= 0.1
 
 _ctx = None  # one OpenMM context per worker process
 
@@ -172,6 +173,28 @@ def t_of_sigma(sde, sigma, t_min):
     return 0.5 * (lo + hi)
 
 
+def dataset_config(overrides):
+    """Dataset config from the dataset store of stores.py with Hydra-style overrides, as train.py composes it:
+    ``dataset=<name>`` picks the entry (default aldp), ``dataset.<key>=<value>`` sets its fields."""
+    from hydra_zen import ZenStore
+
+    from stores import create_dataset_store
+
+    store = ZenStore()
+
+    name, fields = "aldp", []
+    for o in overrides:
+        key, sep, value = o.partition("=")
+        if not sep or not (key == "dataset" or key.startswith("dataset.")):
+            raise ValueError(f"expected dataset=<name> or dataset.<key>=<value>, got {o!r}")
+        if key == "dataset":
+            name = value
+        else:
+            fields.append(f"{key[len('dataset.'):]}={value}")
+    create_dataset_store(store)
+    return OmegaConf.merge(OmegaConf.structured(store["dataset", name]), OmegaConf.from_dotlist(fields))
+
+
 def git_commit():
     try:
         root = os.path.dirname(os.path.abspath(__file__))
@@ -185,7 +208,9 @@ def git_commit():
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--like-run", default=DEFAULT_RUN, help="run directory whose .hydra/config.yaml defines the dataset")
+    p.add_argument("overrides", nargs="*", help="dataset overrides as for train.py: dataset=aldp dataset.<key>=<value>")
+    p.add_argument("--like-run", default=None,
+                   help="instead of the overrides: run directory whose .hydra/config.yaml defines the dataset")
     p.add_argument("--sigma-max", type=float, default=0.1)
     p.add_argument("--t-min", type=float, default=1e-5, help="lower end of the training time range")
     p.add_argument("--draws", type=int, default=4, help="noise draws (t, eps) per training frame")
@@ -197,7 +222,12 @@ def main():
     p.add_argument("--enhanced", default=None, help="biased frames npz (generate_aldp_metad.py) for the force term")
     args = p.parse_args()
 
-    cfg = OmegaConf.load(os.path.join(args.like_run, ".hydra", "config.yaml"))
+    if (args.like_run is None) == (not args.overrides):
+        p.error("give the dataset either as overrides (dataset=aldp dataset.<key>=<value> ...) or with --like-run")
+    if args.like_run is not None:
+        cfg = OmegaConf.load(os.path.join(args.like_run, ".hydra", "config.yaml"))
+    else:
+        cfg = OmegaConf.create({"dataset": dataset_config(args.overrides)})
     level = str(cfg.dataset.get("coarse_graining_level", "")).lower()
     if level not in ("none", "remove_hydrogens"):
         raise ValueError("only atomistic ALDP or REMOVE_HYDROGENS (CG10) is supported.")
@@ -251,6 +281,7 @@ def main():
     meta = {
         "date": datetime.datetime.now().isoformat(timespec="seconds"),
         "command": "python " + " ".join(sys.argv), "git_commit": git_commit(), "like_run": args.like_run,
+        "dataset_overrides": args.overrides,
         "sigma_max": args.sigma_max, **s, "coarse_graining_level": level, "enhanced": args.enhanced, "frames": n, "dataset_frames": len(data), "data_sha256": data_sha,
     }
     np.savez(out, t=t, noise=noise, mean_force=mean_force, mean_force_dot_x=mean_force_dot_x, force_x0=force_x0,
@@ -261,7 +292,7 @@ def main():
     diff = mean_force - force_x0[:, None]
     rows = [
         ["date", meta["date"]], ["command", f"`{meta['command']}`"], ["git commit", meta["git_commit"]],
-        ["dataset config from", f"`{args.like_run}`"],
+        ["dataset config from", f"`{args.like_run}`" if args.like_run else f"`{' '.join(args.overrides)}`"],
         ["frames", f"{n} of {len(data)} training frames (sha256 {data_sha[:12]}…)"],
         ["noise draws per frame", f"{args.draws}, t ~ U[{s['t_min']:g}, {s['t_max']:.5f}] (σ_t ≤ {args.sigma_max})"],
         ["MALA steps per draw", f"{args.steps} (first {args.steps // 4} adapt the step size and are discarded)"],

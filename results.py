@@ -23,6 +23,7 @@ PADDING = 12
 LABEL_WIDTH = 220
 HEADER_HEIGHT = 58
 METRIC_HEIGHT = 30
+TITLE_HEIGHT = 24
 ALDP_SUMMARY_METRICS = [
     "eval/aldp_langevin_js_divergence",
     "eval/aldp_langevin_rms_fe_sq_error",
@@ -117,6 +118,9 @@ def plot_label(run_dir: Path, config: dict[str, Any], run: str) -> str:
     else:
         matching_type = ""
 
+    if "force_sigma_max" in loss:
+        lines.append(f"force_sigma_max={loss.get('force_sigma_max', '')}")
+
     if matching_type == "mode_mixture":
         lines.append(
             "mode_var_computation="
@@ -169,6 +173,16 @@ def load_image(path: Path, metric: str) -> Image.Image:
     draw = ImageDraw.Draw(image)
     draw.text((PADDING, PADDING), f"Missing:\n{metric}", fill="black", font=ImageFont.load_default())
     return image
+
+
+def free_energy_title(metric: str) -> str | None:
+    """Return a human-readable title for a free-energy plot row, or None if not one."""
+    if "free_energy" not in metric:
+        return None
+    angle = "phi" if "_phi_" in metric else "psi" if "_psi_" in metric else ""
+    mode = "Langevin" if "_langevin_" in metric else "IID" if "_iid_" in metric else ""
+    label = f"{angle} Free Energy".strip() if angle else "Free Energy"
+    return " ".join(part for part in (mode, label) if part)
 
 
 def draw_text_centered(draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int], text: str, font: ImageFont.ImageFont) -> None:
@@ -236,7 +250,9 @@ def write_comparison_image(
     )
     width = LABEL_WIDTH + column_count * (cell_width + PADDING) + PADDING
     metric_block_height = METRIC_HEIGHT * len(summary_metrics) if summary_metrics else 0
-    height = header_height + len(image_names) * (cell_height + PADDING) + metric_block_height + PADDING
+    row_titles = [free_energy_title(metric) for metric in image_metrics]
+    row_height = cell_height + TITLE_HEIGHT
+    height = header_height + len(image_names) * (row_height + PADDING) + metric_block_height + PADDING
     canvas = Image.new("RGB", (width, height), "white")
     draw = ImageDraw.Draw(canvas)
     font = ImageFont.load_default()
@@ -250,15 +266,19 @@ def write_comparison_image(
         draw_text_centered(draw, (left, 0, left + cell_width, header_height), detail["_plot_label"], font)
 
     for row, (metric, image_row) in enumerate(zip(image_metrics, images)):
-        top = header_height + row * (cell_height + PADDING)
-        draw_text_centered(draw, (0, top, LABEL_WIDTH, top + cell_height), metric, font)
+        top = header_height + row * (row_height + PADDING)
+        draw_text_centered(draw, (0, top, LABEL_WIDTH, top + row_height), metric, font)
+        row_title = row_titles[row]
+        image_top = top + TITLE_HEIGHT
         for column, image in enumerate(image_row):
             left = LABEL_WIDTH + PADDING + column * (cell_width + PADDING)
-            canvas.paste(image, (left + (cell_width - image.width) // 2, top + (cell_height - image.height) // 2))
+            if row_title:
+                draw_text_centered(draw, (left, top, left + cell_width, image_top), row_title, font)
+            canvas.paste(image, (left + (cell_width - image.width) // 2, image_top + (cell_height - image.height) // 2))
 
     if summary_metrics:
         for row, summary_metric in enumerate(summary_metrics):
-            top = header_height + len(image_names) * (cell_height + PADDING) + row * METRIC_HEIGHT
+            top = header_height + len(image_names) * (row_height + PADDING) + row * METRIC_HEIGHT
             metric_label = summary_metric.removeprefix("eval/")
             draw_text_centered(draw, (0, top, LABEL_WIDTH, top + METRIC_HEIGHT), metric_label, font)
             for run_column, run_metrics in enumerate(metrics, start=len(extra_images)):
@@ -307,7 +327,7 @@ def main() -> None:
         folders = image_comparison.get("folders", [])
         image_metrics = image_comparison.get("metrics", [])
         extra_columns = image_comparison.get("extra_col", {})
-        summary_metric = ALDP_LANGEVIN_JS_DIVERGENCE if name == "aldp" else None
+        summary_metrics = ALDP_SUMMARY_METRICS if name == "aldp" else None
         if folders and image_metrics:
             image_run_data = [run_details(root, folder) for folder in folders]
             image_run_dirs, image_details, image_run_metrics = map(list, zip(*image_run_data))
